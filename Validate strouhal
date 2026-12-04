@@ -1,0 +1,63 @@
+Validation: vortex-shedding frequency behind a circular cylinder.
+
+At Re = 100 the Strouhal number St = f * D / U for an unconfined cylinder
+is about 0.164 (Williamson, 1996, Annu. Rev. Fluid Mech. 28:477-539).
+Confinement (blockage D/H) raises St, so expect a value slightly above
+the unconfined figure at 10 % blockage.
+
+The script records the cross-stream velocity at a probe in the wake,
+removes the start-up transient, and takes the dominant FFT frequency.
+
+Run:
+    python validate_strouhal.py
+"""
+import time
+
+import numpy as np
+
+from lbm import LBM, Case
+
+NX, NY, D = 400, 160, 16          # 10 % blockage
+U0, RE = 0.1, 100.0
+NU = U0 * D / RE
+STEPS, TRANSIENT = 22000, 10000
+REF_ST = 0.164                    # Williamson (1996), unconfined, Re = 100
+
+
+def main() -> None:
+    y, x = np.mgrid[0:NY, 0:NX]
+    cx, cy = NX // 5, NY / 2 + 0.5   # small offset triggers shedding
+    solid = (x - cx) ** 2 + (y - cy) ** 2 <= (D / 2) ** 2
+    sim = LBM(Case(solid, D, False), U0, NU)
+    # a small, decaying cross-flow kick breaks the symmetry so shedding
+    # starts within the run instead of waiting for round-off noise
+    from lbm import equilibrium
+    sim.uy = 0.05 * U0 * np.sin(2 * np.pi * x / NX) * ~solid
+    sim.f = equilibrium(sim.rho, sim.ux, sim.uy)
+    print(f"Re = {sim.reynolds:.0f}, tau = {1 / sim.omega:.3f}, grid {NX}x{NY}, D = {D}")
+
+    probe = (int(cy), cx + 3 * D)
+    signal = []
+    t0 = time.time()
+    for n in range(STEPS):
+        sim.step()
+        signal.append(sim.uy[probe])
+        if (n + 1) % 4000 == 0:
+            print(f"  step {n + 1:>6}  ({time.time() - t0:.0f} s)")
+
+    s = np.array(signal[TRANSIENT:])
+    s -= s.mean()
+    spec = np.abs(np.fft.rfft(s * np.hanning(len(s))))
+    freqs = np.fft.rfftfreq(len(s), d=1.0)
+    # search the physically plausible band (St 0.05-0.5) so acoustic
+    # waves bouncing between inlet and outlet cannot be mistaken for shedding
+    band = (freqs * D / U0 > 0.05) & (freqs * D / U0 < 0.5)
+    f = freqs[band][np.argmax(spec[band])]
+    st = f * D / U0
+    err = (st - REF_ST) / REF_ST * 100
+    print(f"\nshedding period = {1 / f:.0f} steps")
+    print(f"Strouhal number = {st:.3f}  (reference {REF_ST}, difference {err:+.1f} %)")
+
+
+if __name__ == "__main__":
+    main()
